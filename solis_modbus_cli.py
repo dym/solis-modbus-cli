@@ -1,13 +1,20 @@
 import argparse
+import csv
 import ipaddress
 import shlex
 import sys
+from time import sleep
 from pymodbus.client import ModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
 
 DEVICE_ID = 1
 TIMEOUT = 3
+
+# Register dump settings
+DUMP_BLOCK_SIZE = 50      # registers per request
+DUMP_BLOCK_DELAY = 5      # seconds to wait between requests, to avoid flooding the inverter
+DUMP_RETRIES = 1          # extra attempts for a block that fails
 
 def validate_ip(ip_str):
     try:
@@ -98,6 +105,94 @@ class BatteryReserveHandler(BaseHandler):
             print(f"[{'+' if result else '-'}] Done.")
         else:
             print(f"[-] Battery Reserve: unsupported action '{verb}'. Use get/set.")
+
+
+class DumpHandler(BaseHandler):
+    """Register dump to a CSV file"""
+    # This command takes its arguments directly, without an action word.
+    takes_verb = False
+
+    def help(self):
+        return (
+            " dump <start> <end> <file>  - Dump registers start..end (inclusive) to a CSV file\n"
+            "                              (e.g. dump 43000 43099 dump_43000.csv)"
+        )
+
+    @staticmethod
+    def _ascii(val):
+        hi, lo = val >> 8, val & 0xFF
+        return (chr(hi) if 32 <= hi <= 126 else '.') + (chr(lo) if 32 <= lo <= 126 else '.')
+
+    def _read_block(self, address, count):
+        """Read one block, retrying on failure. Returns a list of values or None."""
+        for attempt in range(DUMP_RETRIES + 1):
+            if attempt:
+                sleep(DUMP_BLOCK_DELAY)
+            try:
+                res = self.client.read_holding_registers(address=address, count=count, device_id=DEVICE_ID)
+            except ModbusException as e:
+                print(f"[-] Modbus error at registers {address}-{address + count - 1}: {e}")
+                continue
+            if res.isError():
+                print(f"[-] Device returned an error for registers {address}-{address + count - 1}: {res}")
+                continue
+            return res.registers
+        return None
+
+    def handle(self, args):
+        if len(args) != 3:
+            print("[-] Error: usage: dump <start> <end> <file>")
+            return
+        try:
+            start, end = int(args[0]), int(args[1])
+        except ValueError:
+            print("[-] Error: start and end registers should be integers.")
+            return
+        if not (0 <= start <= end <= 0xFFFF):
+            print("[-] Error: registers should satisfy 0 <= start <= end <= 65535.")
+            return
+        filename = args[2]
+
+        total = end - start + 1
+        blocks = total // DUMP_BLOCK_SIZE
+        print(f"[*] Dumping registers {start}-{end} ({total} registers, {blocks} requests) into '{filename}'...")
+        print("[*] Press Ctrl+C to stop the dump early; rows read so far are kept.")
+        print(f"[*] Waiting {DUMP_BLOCK_DELAY} seconds before start...")
+        sleep(DUMP_BLOCK_DELAY)
+
+        failed = []
+        written = 0
+        try:
+            with open(filename, 'w', newline='') as csvfile:
+                writer = csv.writer(csvfile)
+                writer.writerow(['Address', 'Decimal', 'Hex', 'ASCII'])
+
+                addr = start
+                while addr <= end:
+                    count = min(DUMP_BLOCK_SIZE, end - addr + 1)
+                    values = self._read_block(addr, count)
+                    if values is None:
+                        failed.append((addr, addr + count - 1))
+                    else:
+                        for i, val in enumerate(values):
+                            writer.writerow([addr + i, val, f"0x{val:04X}", self._ascii(val)])
+                        written += len(values)
+                        csvfile.flush()
+                        print(f"[+] Registers {addr}-{addr + count - 1} done ({written}/{total}).")
+                    addr += count
+                    if addr <= end:
+                        sleep(DUMP_BLOCK_DELAY)
+        except OSError as e:
+            print(f"[-] Can't write file '{filename}': {e}")
+            return
+        except KeyboardInterrupt:
+            print(f"\n[*] Dump stopped by user. {written} registers saved to '{filename}'.")
+            return
+
+        print(f"[+] Dump finished: {written}/{total} registers saved to '{filename}'.")
+        if failed:
+            ranges = ", ".join(f"{a}-{b}" for a, b in failed)
+            print(f"[-] These ranges could not be read and are missing from the file: {ranges}")
 
 
 class HVHandler(BaseHandler):
@@ -226,6 +321,7 @@ class InverterCLI:
         self.routers = {
             "backup": BackupSupplyHandler(self.client),
             "batres": BatteryReserveHandler(self.client),
+            "dump": DumpHandler(self.client),
             "hv": HVHandler(self.client),
             "offgrid": OffGridModeHandler(self.client),
             "overdischarge": OverdischargeSOCHandler(self.client),
@@ -265,14 +361,19 @@ class InverterCLI:
                     print(f"[-] Unknown subject: '{noun}'. Available: {', '.join(self.routers.keys())}")
                     continue
                     
+                handler = self.routers[noun]
+                if not getattr(handler, 'takes_verb', True):
+                    handler.handle(parts[1:])
+                    continue
+
                 if len(parts) < 2:
                     print(f"[-] Set action for '{noun}'. See help.")
                     continue
-                    
+
                 verb = parts[1].lower()
                 args = parts[2:]
-                
-                self.routers[noun].handle(verb, args)
+
+                handler.handle(verb, args)
                 
             except KeyboardInterrupt:
                 print("\n[*] Keyboard interrupted (Ctrl+C). Closing connection...")

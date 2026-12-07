@@ -298,6 +298,10 @@ class OverdischargeSOCHandler(BaseHandler):
                 return
             print(f"[+] Received Overdischarge SOC value: {value}")
         elif verb == "set":
+            value = int(args[0])
+            if not (0 <= value <= 100):
+                print("[-] Error: enter a value between 0 and 100.")
+                return
             print(f"[+] Sending Overdischarge SOC value '{value}'...")
             result = self.write_register(self.reg_addr, value)
             print(f"[{'+' if result else '-'}] Done.")

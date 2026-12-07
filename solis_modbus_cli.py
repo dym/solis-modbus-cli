@@ -42,14 +42,72 @@ class BaseHandler:
         return not res.isError()
 
 
+class BackupSupplyHandler(BaseHandler):
+    """Backup Supply handler"""
+    reg_addr = 43111
+
+    def help(self):
+        return (
+            " backup state               - Get Backup Supply state\n"
+            " backup set <value>         - Set new Backup Supply state (e.g. backup set on)"
+        )
+
+    def handle(self, verb, args):
+        if verb == "state":
+            print(f"[*] Reading Backup Supply value (register {self.reg_addr})...")
+            value = self.read_register(self.reg_addr)
+            if value is None:
+                return
+            print(f"[+] Received Backup Supply value: {'on' if value else 'off'}")
+        elif verb == "set":
+            if not args or args[0] not in ('on', 'off'):
+                print("[-] Error: enter value.")
+                return
+            value = 0 if args[0] == 'off' else 1
+            print(f"[+] Sending Backup Supply value '{value}'...")
+            result = self.write_register(self.reg_addr, value)
+            print(f"[{'+' if result else '-'}] Done.")
+        else:
+            print(f"[-] Backup: unsupported action '{verb}'. Use state/set.")
+
+
+class BatteryReserveHandler(BaseHandler):
+    """Battery Reserve handler"""
+    reg_addr = 43024
+
+    def help(self):
+        return (
+            " batres get                 - Get Battery Reserve value\n"
+            " batres set <value>         - Set new Battery Reserve value"
+        )
+
+    def handle(self, verb, args):
+        if verb == "get":
+            print(f"[*] Reading Battery Reserve value (register {self.reg_addr})...")
+            value = self.read_register(self.reg_addr)
+            if value is None:
+                return
+            print(f"[+] Received Battery Reserve value: {value}")
+        elif verb == "set":
+            value = int(args[0])
+            if not (0 <= value <= 100):
+                print("[-] Error: enter a value between 0 and 100.")
+                return
+            print(f"[+] Sending Battery Reserve value '{value}'...")
+            result = self.write_register(self.reg_addr, value)
+            print(f"[{'+' if result else '-'}] Done.")
+        else:
+            print(f"[-] Battery Reserve: unsupported action '{verb}'. Use get/set.")
+
+
 class HVHandler(BaseHandler):
     """Overvoltage limits handler"""
     registers = {'1': 43090, '2': 43092, '3': 43452}
 
     def help(self):
         return (
-            " hv get <1|2|3>          - Read value\n"
-            " hv set <1|2|3> <value>  - Set new value (e.g.: hv set 1 258.0)"
+            " hv get <1|2|3>             - Read value\n"
+            " hv set <1|2|3> <value>     - Set new value (e.g.: hv set 1 258.0)"
         )
 
     def handle(self, verb, args):
@@ -85,35 +143,6 @@ class HVHandler(BaseHandler):
             print(f"[-] HV: unsupported action '{verb}'. Use get/set.")
 
 
-class BackupSupplyHandler(BaseHandler):
-    """Backup Supply handler"""
-    reg_addr = 43111
-
-    def help(self):
-        return (
-            " backup state            - Get Backup Supply state\n"
-            " backup set <value>      - Set new Backup Supply state (e.g. backup set on)"
-        )
-
-    def handle(self, verb, args):
-        if verb == "state":
-            print(f"[*] Reading Backup Supply value (register {self.reg_addr})...")
-            value = self.read_register(self.reg_addr)
-            if value is None:
-                return
-            print(f"[+] Received Backup Supply value: {'on' if value else 'off'}")
-        elif verb == "set":
-            if not args or args[0] not in ('on', 'off'):
-                print("[-] Error: enter value.")
-                return
-            value = 0 if args[0] == 'off' else 1
-            print(f"[+] Sending Backup Supply value '{value}'...")
-            result = self.write_register(self.reg_addr, value)
-            print(f"[{'+' if result else '-'}] Done.")
-        else:
-            print(f"[-] Backup: unsupported action '{verb}'. Use state/set.")
-
-
 class OffGridModeHandler(BaseHandler):
     """Off Grid Mode handler"""
     reg_addr = 43110
@@ -121,8 +150,8 @@ class OffGridModeHandler(BaseHandler):
 
     def help(self):
         return (
-            " offgrid state           - Get Offgrid State\n"
-            " offgrid set <state>     - Set new Offgrid State (e.g. offgrid set on)"
+            " offgrid state              - Get Offgrid State\n"
+            " offgrid set <state>        - Set new Offgrid State (e.g. offgrid set on)"
         )
 
     def handle(self, verb, args):
@@ -156,6 +185,31 @@ class OffGridModeHandler(BaseHandler):
             print(f"[-] Offgrid: unsupported action '{verb}'. Use state/set.")
 
 
+class OverdischargeSOCHandler(BaseHandler):
+    """Battery Overdischarge SOC handler"""
+    reg_addr = 43011
+
+    def help(self):
+        return (
+            " overdischarge get          - Get Battery Overdischarge SOC value\n"
+            " overdischarge set <value>  - Set new Battery Overdischarge SOC value"
+        )
+
+    def handle(self, verb, args):
+        if verb == "get":
+            print(f"[*] Reading Overdischarge SOC value (register {self.reg_addr})...")
+            value = self.read_register(self.reg_addr)
+            if value is None:
+                return
+            print(f"[+] Received Overdischarge SOC value: {value}")
+        elif verb == "set":
+            print(f"[+] Sending Overdischarge SOC value '{value}'...")
+            result = self.write_register(self.reg_addr, value)
+            print(f"[{'+' if result else '-'}] Done.")
+        else:
+            print(f"[-] Overdischarge SOC: unsupported action '{verb}'. Use get/set.")
+
+
 class InverterCLI:
     def __init__(self, ip, port=502):
         self.ip = ip
@@ -170,9 +224,11 @@ class InverterCLI:
             sys.exit(1)
         
         self.routers = {
-            "hv": HVHandler(self.client),
             "backup": BackupSupplyHandler(self.client),
+            "batres": BatteryReserveHandler(self.client),
+            "hv": HVHandler(self.client),
             "offgrid": OffGridModeHandler(self.client),
+            "overdischarge": OverdischargeSOCHandler(self.client),
         }
 
     def run(self):
